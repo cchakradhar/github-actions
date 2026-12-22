@@ -1,0 +1,17 @@
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+.terraform/
+*.tfstate*
+*.tfvars
+!*.tfvars.example
+gha-creds-*.json
+*.pem
+*.key
+
+*.tfplan

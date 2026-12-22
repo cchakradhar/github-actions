@@ -1,0 +1,163 @@
+name: DevSecOps CI and optional Cloud Run CD
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      deploy_to_cloud_run:
+        description: Deploy to a configured GCP training project
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    name: Python tests and security checks
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install dependencies and scanners
+        run: python -m pip install -r requirements.txt bandit pip-audit
+      - name: Unit and API tests
+        run: python -m unittest discover -s tests -v
+      - name: Static code security (Bandit)
+        run: bandit -r app -ll
+      - name: Dependency vulnerability audit
+        run: pip-audit -r requirements.txt
+
+  container:
+    name: Build, smoke test, scan and publish
+    needs: quality
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build container
+        run: docker build --pull -t opsbuddy:ci .
+      - name: Smoke test running container
+        run: |
+          set -euo pipefail
+          docker run --rm -d --name opsbuddy-ci -p 127.0.0.1:8080:8080 opsbuddy:ci
+          trap 'docker logs opsbuddy-ci || true; docker stop opsbuddy-ci || true' EXIT
+          for i in {1..20}; do
+            if curl --fail --silent http://127.0.0.1:8080/health; then
+              curl --fail --silent http://127.0.0.1:8080/api/analyze \
+                -H 'Content-Type: application/json' -d '{"log":"ImagePullBackOff"}' | grep '"mode":"demo"'
+              exit 0
+            fi
+            sleep 2
+          done
+          exit 1
+      - name: Scan repository for secrets and IaC misconfigurations
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: secret,misconfig
+          severity: HIGH,CRITICAL
+          exit-code: '1'
+          format: table
+      - name: Block high and critical fixable image vulnerabilities
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          image-ref: opsbuddy:ci
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+          format: table
+      - name: Publish the scanned image to GHCR
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_ACTOR: ${{ github.actor }}
+          REPOSITORY: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${REPOSITORY,,}:${COMMIT_SHA}"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GH_ACTOR" --password-stdin
+          docker tag opsbuddy:ci "$image"
+          docker push "$image"
+          docker logout ghcr.io
+          echo "Published image: $image" >> "$GITHUB_STEP_SUMMARY"
+      - name: Save the exact scanned image for manual CD
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.deploy_to_cloud_run
+        run: docker save -o opsbuddy-image.tar opsbuddy:ci
+      - name: Upload scanned image
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.deploy_to_cloud_run
+        uses: actions/upload-artifact@v4
+        with:
+          name: scanned-image
+          path: opsbuddy-image.tar
+          retention-days: 1
+
+  deploy:
+    name: Deploy scanned image to private Cloud Run
+    needs: container
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.deploy_to_cloud_run
+    runs-on: ubuntu-24.04
+    environment: training
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+      REGION: ${{ vars.GCP_REGION }}
+      GAR_REPOSITORY: ${{ vars.GAR_REPOSITORY }}
+      SERVICE_NAME: ${{ vars.CLOUD_RUN_SERVICE }}
+      RUNTIME_SA: ${{ vars.GCP_RUNTIME_SA }}
+      COMMIT_SHA: ${{ github.sha }}
+    steps:
+      - name: Validate configuration
+        env:
+          WIF_PROVIDER: ${{ vars.GCP_WIF_PROVIDER }}
+          DEPLOY_SA: ${{ vars.GCP_DEPLOY_SA }}
+        run: |
+          set -euo pipefail
+          for var in PROJECT_ID REGION GAR_REPOSITORY SERVICE_NAME RUNTIME_SA WIF_PROVIDER DEPLOY_SA; do
+            if [[ -z "${!var}" ]]; then echo "::error::Missing configuration: $var"; exit 1; fi
+          done
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: scanned-image
+      - run: docker load -i opsbuddy-image.tar
+      - id: auth
+        uses: google-github-actions/auth@v3
+        with:
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
+      - uses: google-github-actions/setup-gcloud@v3
+      - name: Push scanned image and deploy in offline demo mode
+        run: |
+          set -euo pipefail
+          registry="${REGION}-docker.pkg.dev"
+          image="$registry/$PROJECT_ID/$GAR_REPOSITORY/opsbuddy:$COMMIT_SHA"
+          gcloud auth configure-docker "$registry" --quiet
+          docker tag opsbuddy:ci "$image"
+          docker push "$image"
+          gcloud run deploy "$SERVICE_NAME" --project="$PROJECT_ID" --region="$REGION" \
+            --image="$image" --service-account="$RUNTIME_SA" --port=8080 \
+            --no-allow-unauthenticated --min-instances=0 --max-instances=2 \
+            --set-env-vars=AI_MODE=demo --quiet
+          gcloud run services describe "$SERVICE_NAME" --project="$PROJECT_ID" --region="$REGION" \
+            --format='value(status.url)' >> "$GITHUB_STEP_SUMMARY"

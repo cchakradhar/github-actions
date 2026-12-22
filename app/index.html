@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpsBuddy | Incident assistant</title>
+<style>
+:root{font-family:system-ui,sans-serif;color:#142638;background:#f3f6fa}
+body{margin:0} main{max-width:760px;margin:0 auto;padding:48px 20px}
+h1{letter-spacing:-.05em;font-size:2.6rem;margin:0} .sub{color:#506478;margin:8px 0 24px}
+section{background:#fff;padding:24px;border:1px solid #dce5ed;border-radius:16px;margin:16px 0}
+label{display:block;font-weight:600;margin-bottom:8px} textarea{box-sizing:border-box;width:100%;font:14px monospace;border:1px solid #abbac9;border-radius:8px;padding:12px;min-height:150px}
+button{background:#185c63;color:white;border:0;border-radius:8px;padding:12px 18px;font-weight:600;cursor:pointer;margin-top:12px}
+button:disabled{opacity:.6} .secondary{background:#eaf0f6;color:#203b52;margin-left:8px}
+small{display:block;color:#526476;margin:8px 0} pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;line-height:1.6}
+a{color:#185c63} #mode{font-size:.85rem;color:#506478}
+</style>
+</head>
+<body><main>
+<h1>OpsBuddy</h1><p class="sub">DevOps incident assistant · learning lab</p>
+<section><form id="form">
+<label for="log">Error log</label>
+<textarea id="log" required maxlength="4000" placeholder="Paste a short, synthetic error log"></textarea>
+<small>Use synthetic or sanitized logs only. Never paste credentials, production data or customer information. Gemini mode sends sanitized input to Google.</small>
+<button id="submit">Analyze incident</button><button type="button" id="example" class="secondary">Load example</button>
+</form></section>
+<section aria-live="polite"><h2>Diagnosis</h2><div id="mode"></div><pre id="result">Submit an example to view diagnostic checks.</pre></section>
+<p><a href="/docs">API documentation</a> · <a href="/health">Health endpoint</a></p>
+</main>
+<script>
+const form = document.querySelector('#form'), log = document.querySelector('#log');
+const result = document.querySelector('#result'), mode = document.querySelector('#mode'), submit = document.querySelector('#submit');
+document.querySelector('#example').onclick = () => { log.value = 'Warning Failed: ImagePullBackOff. Failed to pull image opsbuddy:missing-tag'; };
+form.onsubmit = async (event) => {
+  event.preventDefault(); submit.disabled = true; mode.textContent = ''; result.textContent = 'Analyzing...';
+  try {
+    const res = await fetch('/api/analyze', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({log:log.value})});
+    const data = await res.json();
+    if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Check the log length and configuration.');
+    mode.textContent = data.mode === 'demo' ? 'Offline demo · rule-based, not GenAI' : 'Gemini · suggestions require verification';
+    result.textContent = data.analysis;
+  } catch (err) { result.textContent = err.message || 'Request failed'; }
+  finally { submit.disabled = false; }
+};
+</script></body></html>

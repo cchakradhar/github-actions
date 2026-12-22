@@ -1,0 +1,11 @@
+.git
+.github
+.venv
+.env*
+gha-creds-*.json
+**/__pycache__
+tests
+docs
+k8s
+terraform
+examples
