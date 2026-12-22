@@ -20,7 +20,7 @@ jobs:
     name: Python tests and security checks
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: actions/setup-python@v6
@@ -43,7 +43,7 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Build container
@@ -133,7 +133,7 @@ jobs:
           for var in PROJECT_ID REGION GAR_REPOSITORY SERVICE_NAME RUNTIME_SA WIF_PROVIDER DEPLOY_SA; do
             if [[ -z "${!var}" ]]; then echo "::error::Missing configuration: $var"; exit 1; fi
           done
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: actions/download-artifact@v4
